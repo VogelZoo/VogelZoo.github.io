@@ -83,6 +83,9 @@
     <label style="display:flex;gap:8px;align-items:center;font-weight:400">
       <input type="checkbox" id="detail" checked> Fetch full detail for each book (slower, returns every field)
     </label>
+    <label style="display:flex;gap:8px;align-items:center;font-weight:400">
+      <input type="checkbox" id="resume" checked> Include resume position (music libraries only, one extra request per book)
+    </label>
     <div class="row"><button class="primary" id="load" hidden>Load books</button></div>
     <div class="msg" id="m-library"></div>
   </section>
@@ -262,6 +265,20 @@ $('load').onclick = async () => {
       };
       await Promise.all(Array.from({ length: 6 }, worker));
     }
+    if ($('resume').checked && lib.type === 'artist') {
+      let done = 0, i = 0;
+      const worker = async () => {
+        while (i < items.length) {
+          const idx = i++;
+          try {
+            const d = await api(`/library/metadata/${items[idx].ratingKey}/children`);
+            Object.assign(items[idx], resumeInfo(d.MediaContainer.Metadata || []));
+          } catch (e) {}
+          say('m-library', `Reading progress ${++done} of ${items.length}…`);
+        }
+      };
+      await Promise.all(Array.from({ length: 6 }, worker));
+    }
     state.rows = items.map(flatten);
     buildColumns();
     $('t-title').textContent = `${lib.title}: ${items.length} books`;
@@ -270,6 +287,40 @@ $('load').onclick = async () => {
   } catch (e) { say('m-library', 'Failed: ' + e.message, true); }
   finally { btn.disabled = false; }
 };
+
+const hms = ms => {
+  const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
+  return `${h}:${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}`;
+};
+
+// tracks = the book's chapters/files in order. Overall position = time of finished
+// tracks before the resume point + the offset inside the current track.
+function resumeInfo(tracks) {
+  const total = tracks.reduce((n, t) => n + (t.duration || 0), 0);
+  const out = { trackCount: tracks.length, totalDuration: hms(total) };
+  if (!tracks.length) return out;
+  const sumBefore = i => tracks.slice(0, i).reduce((n, t) => n + (t.duration || 0), 0);
+  let i = tracks.findIndex(t => t.viewOffset > 0);
+  let offset = 0, status;
+  if (i >= 0) { offset = tracks[i].viewOffset; status = 'In progress'; }
+  else {
+    const viewed = tracks.filter(t => t.viewCount > 0).length;
+    if (viewed === 0) { out.resumeStatus = 'Not started'; out.resumePercent = 0; return out; }
+    i = tracks.findIndex(t => !(t.viewCount > 0));
+    if (i < 0) { out.resumeStatus = 'Finished'; out.resumePercent = 100; return out; }
+    status = 'Between tracks';
+  }
+  const pos = sumBefore(i) + offset;
+  return Object.assign(out, {
+    resumeStatus: status,
+    resumeTrack: tracks[i].title,
+    resumeTrackNumber: tracks[i].index ?? i + 1,
+    resumeTrackOffset: hms(offset),
+    resumePosition: hms(pos),
+    resumePositionMs: pos,
+    resumePercent: total ? Math.round(pos / total * 1000) / 10 : 0
+  });
+}
 
 function flatten(item) {
   const out = {};
@@ -288,7 +339,9 @@ function flatten(item) {
 
 function buildColumns() {
   const set = new Set(); state.rows.forEach(r => Object.keys(r).forEach(k => set.add(k)));
-  const first = ['title', 'parentTitle', 'originallyAvailableAt', 'year', 'Genre', 'studio', 'summary'];
+  const first = ['title', 'parentTitle', 'resumeStatus', 'resumePosition', 'resumePercent', 'totalDuration',
+                 'resumeTrack', 'resumeTrackNumber', 'resumeTrackOffset', 'trackCount',
+                 'originallyAvailableAt', 'year', 'Genre', 'studio', 'summary'];
   state.cols = [...first.filter(k => set.has(k)), ...[...set].filter(k => !first.includes(k)).sort()];
   state.sort = null;
 }
