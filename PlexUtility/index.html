@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plex audiobook metadata</title>
+<style>
+  :root {
+    --bg:#f6f5f1; --panel:#ffffff; --ink:#1d2327; --muted:#667177; --line:#dcdad2;
+    --accent:#2d5f5d; --accent-ink:#ffffff; --err:#a3341f; --row:#f0eee7;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#161a1c; --panel:#1f2427; --ink:#e7eaeb; --muted:#8e999e; --line:#2f373b;
+            --accent:#6fb5b0; --accent-ink:#0f1a1a; --err:#ff8c75; --row:#252b2e; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 Georgia, "Iowan Old Style", serif; background:var(--bg); color:var(--ink); }
+  main { max-width:1200px; margin:0 auto; padding:28px 20px 60px; }
+  h1 { font-size:26px; margin:0 0 4px; letter-spacing:-.01em; }
+  h2 { font-size:17px; margin:0 0 12px; }
+  .sub { color:var(--muted); margin:0 0 24px; }
+  .step { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:18px 20px; margin-bottom:16px; }
+  .step[hidden] { display:none; }
+  label { display:block; font:600 13px system-ui, sans-serif; margin:10px 0 4px; }
+  input[type=text], input[type=email], input[type=password], input[type=search], select {
+    width:100%; max-width:360px; padding:8px 10px; font:15px system-ui, sans-serif;
+    background:var(--bg); color:var(--ink); border:1px solid var(--line); border-radius:6px; }
+  button { font:600 14px system-ui, sans-serif; padding:8px 14px; border-radius:6px; cursor:pointer;
+           border:1px solid var(--line); background:var(--panel); color:var(--ink); }
+  button.primary { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  button:disabled { opacity:.5; cursor:wait; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:12px; }
+  .choices { display:flex; flex-wrap:wrap; gap:8px; }
+  .choices button.sel { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); }
+  .msg { font:14px system-ui, sans-serif; color:var(--muted); margin-top:10px; min-height:1.2em; }
+  .msg.err { color:var(--err); }
+  .tablewrap { overflow:auto; max-height:70vh; border:1px solid var(--line); border-radius:6px; margin-top:12px; }
+  table { border-collapse:collapse; font:13px system-ui, sans-serif; width:max-content; min-width:100%; }
+  th, td { padding:6px 10px; text-align:left; border-bottom:1px solid var(--line); vertical-align:top;
+           max-width:340px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  td:hover { white-space:normal; word-break:break-word; }
+  th { position:sticky; top:0; background:var(--panel); cursor:pointer; user-select:none; z-index:1; }
+  tbody tr:nth-child(even) { background:var(--row); }
+  .tools { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+  .tools input { max-width:260px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Plex audiobook metadata</h1>
+  <p class="sub">Sign in, choose a profile, pick a library and see every metadata field Plex holds for each book.</p>
+
+  <section class="step" id="s-login">
+    <h2>Sign in to Plex</h2>
+    <label for="user">Email or username</label>
+    <input id="user" type="text" autocomplete="username">
+    <label for="pass">Password</label>
+    <input id="pass" type="password" autocomplete="current-password">
+    <label for="code">Two-factor code (only if enabled)</label>
+    <input id="code" type="text" inputmode="numeric" autocomplete="one-time-code">
+    <div class="row"><button class="primary" id="login">Sign in</button></div>
+    <div class="msg" id="m-login"></div>
+  </section>
+
+  <section class="step" id="s-profile" hidden>
+    <h2>Choose a profile</h2>
+    <div class="choices" id="profiles"></div>
+    <div id="pinbox" hidden>
+      <label for="pin">Profile PIN</label>
+      <input id="pin" type="password" inputmode="numeric" maxlength="4" autocomplete="off">
+    </div>
+    <div class="row"><button class="primary" id="switch" hidden>Continue</button></div>
+    <div class="msg" id="m-profile"></div>
+  </section>
+
+  <section class="step" id="s-library" hidden>
+    <h2>Choose a server and library</h2>
+    <label for="server">Server</label>
+    <select id="server"></select>
+    <label>Library</label>
+    <div class="choices" id="libs"></div>
+    <label style="display:flex;gap:8px;align-items:center;font-weight:400">
+      <input type="checkbox" id="detail" checked> Fetch full detail for each book (slower, returns every field)
+    </label>
+    <div class="row"><button class="primary" id="load" hidden>Load books</button></div>
+    <div class="msg" id="m-library"></div>
+  </section>
+
+  <section class="step" id="s-table" hidden>
+    <h2 id="t-title">Books</h2>
+    <div class="tools">
+      <input type="search" id="filter" placeholder="Filter rows">
+      <button id="csv">Download CSV</button>
+      <span class="msg" id="t-count" style="margin:0"></span>
+    </div>
+    <div class="tablewrap"><table id="tbl"></table></div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const show = (id, on = true) => $(id).hidden = !on;
+const say = (id, text, err) => { const e = $(id); e.textContent = text || ''; e.classList.toggle('err', !!err); };
+
+let clientId;
+try { clientId = localStorage.getItem('pam-client-id'); } catch (e) {}
+if (!clientId) {
+  clientId = 'pam-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+  try { localStorage.setItem('pam-client-id', clientId); } catch (e) {}
+}
+const baseHeaders = () => ({
+  'Accept': 'application/json',
+  'X-Plex-Client-Identifier': clientId,
+  'X-Plex-Product': 'Audiobook Metadata Viewer',
+  'X-Plex-Version': '1.0',
+  'X-Plex-Platform': 'Web'
+});
+
+const state = { token: null, profile: null, server: null, serverUrl: null, serverToken: null, lib: null, rows: [], cols: [], sort: null };
+
+async function http(url, { method = 'GET', token, form, timeout = 15000 } = {}) {
+  const headers = baseHeaders();
+  if (token) headers['X-Plex-Token'] = token;
+  let body;
+  if (form) { headers['Content-Type'] = 'application/x-www-form-urlencoded'; body = new URLSearchParams(form).toString(); }
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), timeout);
+  try {
+    const res = await fetch(url, { method, headers, body, signal: ctl.signal });
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (e) {}
+    if (!res.ok) {
+      const err = new Error((data && data.errors && data.errors[0] && data.errors[0].message) || ('HTTP ' + res.status));
+      err.status = res.status; err.data = data; throw err;
+    }
+    return data;
+  } finally { clearTimeout(t); }
+}
+
+/* 1. Sign in */
+$('login').onclick = async () => {
+  const btn = $('login'); btn.disabled = true; say('m-login', 'Signing in…');
+  try {
+    const form = { login: $('user').value.trim(), password: $('pass').value, rememberMe: 'false' };
+    if ($('code').value.trim()) form.verificationCode = $('code').value.trim();
+    const data = await http('https://plex.tv/api/v2/users/signin', { method: 'POST', form });
+    state.token = data.authToken;
+    say('m-login', '');
+    await loadProfiles();
+  } catch (e) {
+    const needs2fa = e.data && e.data.errors && e.data.errors.some(x => x.code === 1029);
+    say('m-login', needs2fa ? 'Enter your two-factor code and sign in again.' : 'Sign-in failed: ' + e.message, true);
+  } finally { btn.disabled = false; }
+};
+
+/* 2. Profiles */
+async function loadProfiles() {
+  say('m-profile', 'Loading profiles…'); show('s-profile');
+  const data = await http('https://plex.tv/api/v2/home/users', { token: state.token });
+  const users = Array.isArray(data) ? data : (data.users || []);
+  const box = $('profiles'); box.innerHTML = '';
+  if (!users.length) { say('m-profile', 'No Plex Home profiles found. Using your main account.'); state.profile = null; return loadServers(state.token); }
+  users.forEach(u => {
+    const b = document.createElement('button');
+    b.textContent = (u.title || u.username || u.friendlyName || 'Profile') + (u.protected ? ' (PIN)' : '');
+    b.onclick = () => {
+      state.profile = u;
+      [...box.children].forEach(c => c.classList.remove('sel')); b.classList.add('sel');
+      show('pinbox', !!u.protected); show('switch'); $('pin').value = '';
+      if (u.protected) $('pin').focus();
+    };
+    box.appendChild(b);
+  });
+  say('m-profile', '');
+}
+
+$('switch').onclick = async () => {
+  const u = state.profile; if (!u) return;
+  const btn = $('switch'); btn.disabled = true; say('m-profile', 'Switching profile…');
+  try {
+    const form = u.protected ? { pin: $('pin').value } : undefined;
+    const id = u.uuid || u.id;
+    const data = await http(`https://plex.tv/api/v2/home/users/${id}/switch`, { method: 'POST', token: state.token, form: form || {} });
+    say('m-profile', '');
+    await loadServers(data.authToken);
+  } catch (e) {
+    say('m-profile', e.status === 401 || e.status === 403 ? 'That PIN was not accepted.' : 'Could not switch profile: ' + e.message, true);
+  } finally { btn.disabled = false; }
+};
+
+/* 3. Servers and libraries */
+async function loadServers(token) {
+  state.profileToken = token;
+  show('s-library'); say('m-library', 'Finding your servers…');
+  const data = await http('https://plex.tv/api/v2/resources?includeHttps=1&includeRelay=1', { token });
+  const servers = data.filter(d => (d.provides || '').split(',').includes('server'));
+  if (!servers.length) return say('m-library', 'No servers are available to this profile.', true);
+  state.servers = servers;
+  const sel = $('server'); sel.innerHTML = '';
+  servers.forEach((s, i) => sel.add(new Option(s.name + (s.owned ? '' : ' (shared)'), i)));
+  sel.onchange = () => connectServer(servers[sel.value]);
+  connectServer(servers[0]);
+}
+
+async function connectServer(s) {
+  $('libs').innerHTML = ''; show('load', false); state.lib = null;
+  say('m-library', 'Connecting to ' + s.name + '…');
+  const token = s.accessToken || state.profileToken;
+  const conns = [...s.connections].sort((a, b) => (a.relay - b.relay) || (b.local - a.local));
+  let url = null;
+  for (const c of conns) {
+    try { await http(c.uri + '/identity', { token, timeout: 4000 }); url = c.uri; break; } catch (e) {}
+  }
+  if (!url) return say('m-library', 'Could not reach ' + s.name + ' from this browser.', true);
+  state.serverUrl = url; state.serverToken = token;
+  try {
+    const data = await http(url + '/library/sections', { token });
+    const dirs = data.MediaContainer.Directory || [];
+    dirs.forEach(d => {
+      const b = document.createElement('button');
+      b.textContent = `${d.title} (${d.type})`;
+      b.onclick = () => { state.lib = d; [...$('libs').children].forEach(c => c.classList.remove('sel')); b.classList.add('sel'); show('load'); };
+      $('libs').appendChild(b);
+    });
+    say('m-library', dirs.length ? 'Audiobooks are usually in a music library.' : 'This server has no libraries.');
+  } catch (e) { say('m-library', 'Could not list libraries: ' + e.message, true); }
+}
+
+/* 4. Pull metadata */
+const api = (path) => http(state.serverUrl + path, { token: state.serverToken });
+
+$('load').onclick = async () => {
+  const btn = $('load'); btn.disabled = true;
+  try {
+    const lib = state.lib;
+    const typeParam = lib.type === 'artist' ? '&type=9' : '';   // albums = books in a music library
+    const items = [];
+    let start = 0, total = Infinity;
+    while (start < total) {
+      const d = await api(`/library/sections/${lib.key}/all?includeGuids=1${typeParam}&X-Plex-Container-Start=${start}&X-Plex-Container-Size=200`);
+      const mc = d.MediaContainer;
+      total = mc.totalSize ?? mc.size ?? 0;
+      (mc.Metadata || []).forEach(m => items.push(m));
+      start += mc.size || 200;
+      say('m-library', `Loaded ${items.length} of ${total} books…`);
+      if (!mc.size) break;
+    }
+    if ($('detail').checked) {
+      let done = 0, i = 0;
+      const worker = async () => {
+        while (i < items.length) {
+          const idx = i++;
+          try {
+            const d = await api(`/library/metadata/${items[idx].ratingKey}?includeGuids=1`);
+            const full = d.MediaContainer.Metadata && d.MediaContainer.Metadata[0];
+            if (full) items[idx] = { ...items[idx], ...full };
+          } catch (e) {}
+          say('m-library', `Fetching detail ${++done} of ${items.length}…`);
+        }
+      };
+      await Promise.all(Array.from({ length: 6 }, worker));
+    }
+    state.rows = items.map(flatten);
+    buildColumns();
+    $('t-title').textContent = `${lib.title}: ${items.length} books`;
+    show('s-table'); render();
+    say('m-library', 'Done.');
+  } catch (e) { say('m-library', 'Failed: ' + e.message, true); }
+  finally { btn.disabled = false; }
+};
+
+function flatten(item) {
+  const out = {};
+  for (const [k, v] of Object.entries(item)) {
+    if (v == null) continue;
+    if (Array.isArray(v)) {
+      out[k] = v.map(x => typeof x !== 'object' ? x : (x.tag ?? x.id ?? JSON.stringify(x))).join(', ');
+    } else if (typeof v === 'object') {
+      out[k] = JSON.stringify(v);
+    } else if (/At$/.test(k) && typeof v === 'number' && v > 1e8) {
+      out[k] = new Date(v * 1000).toISOString().slice(0, 19).replace('T', ' ');
+    } else out[k] = v;
+  }
+  return out;
+}
+
+function buildColumns() {
+  const set = new Set(); state.rows.forEach(r => Object.keys(r).forEach(k => set.add(k)));
+  const first = ['title', 'parentTitle', 'originallyAvailableAt', 'year', 'Genre', 'studio', 'summary'];
+  state.cols = [...first.filter(k => set.has(k)), ...[...set].filter(k => !first.includes(k)).sort()];
+  state.sort = null;
+}
+
+function render() {
+  const q = $('filter').value.toLowerCase();
+  let rows = state.rows.filter(r => !q || Object.values(r).some(v => String(v).toLowerCase().includes(q)));
+  if (state.sort) {
+    const { col, dir } = state.sort;
+    rows = [...rows].sort((a, b) => {
+      const x = a[col] ?? '', y = b[col] ?? '';
+      return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true })) * dir;
+    });
+  }
+  const t = $('tbl'); t.innerHTML = '';
+  const head = t.createTHead().insertRow();
+  state.cols.forEach(c => {
+    const th = document.createElement('th');
+    th.textContent = c + (state.sort && state.sort.col === c ? (state.sort.dir > 0 ? ' ▲' : ' ▼') : '');
+    th.onclick = () => { state.sort = { col: c, dir: state.sort && state.sort.col === c ? -state.sort.dir : 1 }; render(); };
+    head.appendChild(th);
+  });
+  const body = t.createTBody();
+  rows.forEach(r => {
+    const tr = body.insertRow();
+    state.cols.forEach(c => { tr.insertCell().textContent = r[c] ?? ''; });
+  });
+  $('t-count').textContent = `${rows.length} rows, ${state.cols.length} columns`;
+  state.view = rows;
+}
+$('filter').oninput = render;
+
+$('csv').onclick = () => {
+  const esc = v => { v = String(v ?? ''); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+  const lines = [state.cols.map(esc).join(',')].concat((state.view || state.rows).map(r => state.cols.map(c => esc(r[c])).join(',')));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv' }));
+  a.download = 'plex-audiobooks.csv'; a.click();
+};
+</script>
+</body>
+</html>
